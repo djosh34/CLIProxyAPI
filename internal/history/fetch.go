@@ -30,19 +30,19 @@ type reading struct {
 // fetch reads one account's usage with its current token. It never refreshes
 // the token. On failure it logs one warning and returns a short reason.
 func (s *Service) fetch(ctx context.Context, acc account) ([]reading, error) {
-	fail := func(reason string, detail any) ([]reading, error) {
-		log.Warnf("history: usage fetch for %s failed: %s (%v)", acc.email, reason, detail)
+	fail := func(reason string) ([]reading, error) {
+		log.Warnf("history: Claude usage fetch failed: %s", reason)
 		return nil, errors.New(reason)
 	}
 
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, usageURL, nil)
 	if errReq != nil {
-		return fail("request failed", errReq)
+		return fail("request failed")
 	}
 	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
 	resp, errDo := s.accounts.HttpRequest(ctx, acc.auth, req)
 	if errDo != nil {
-		return fail("request failed", errDo)
+		return fail("request failed")
 	}
 	defer func() {
 		if errClose := resp.Body.Close(); errClose != nil {
@@ -51,24 +51,24 @@ func (s *Service) fetch(ctx context.Context, acc account) ([]reading, error) {
 	}()
 	body, errRead := io.ReadAll(resp.Body)
 	if errRead != nil {
-		return fail("request failed", errRead)
+		return fail("request failed")
 	}
 
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return fail("token expired", resp.Status)
+		return fail("token expired")
 	case http.StatusForbidden:
-		return fail("forbidden", resp.Status)
+		return fail("forbidden")
 	case http.StatusTooManyRequests:
-		return fail("rate limited", resp.Status)
+		return fail("rate limited")
 	default:
-		return fail(fmt.Sprintf("HTTP %d", resp.StatusCode), resp.Status)
+		return fail(fmt.Sprintf("HTTP %d", resp.StatusCode))
 	}
 
 	readings, errParse := parseUsage(body)
 	if errParse != nil {
-		return fail("bad response", errParse)
+		return fail("bad response")
 	}
 	return readings, nil
 }

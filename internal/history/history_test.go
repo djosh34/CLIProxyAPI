@@ -300,7 +300,7 @@ func TestUsageReasons(t *testing.T) {
 
 func TestRoutesRequireHistoryKey(t *testing.T) {
 	s := newTestService(t, &fakeAccounts{})
-	for _, path := range []string{"/usage", "/history"} {
+	for _, path := range []string{"/usage", "/usage/codex", "/history"} {
 		for _, authorization := range []string{"", "Bearer wrong", "Bearer client-key", testKey, "Bearer " + testKey + "x"} {
 			if rec := serve(t, s, path, authorization); rec.Code != http.StatusUnauthorized {
 				t.Fatalf("%s with %q: status %d, want 401", path, authorization, rec.Code)
@@ -313,6 +313,7 @@ func TestRoutesRequireHistoryKey(t *testing.T) {
 }
 
 func TestCloseStopsPollerBeforeDatabase(t *testing.T) {
+	t.Setenv("CLIPROXY_HISTORY_PI", "")
 	entered := make(chan struct{})
 	var sawCancel bool
 	accounts := &fakeAccounts{

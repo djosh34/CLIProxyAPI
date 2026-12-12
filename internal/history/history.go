@@ -1,5 +1,5 @@
-// Package history polls the 5h and weekly usage of every Claude OAuth account,
-// stores the samples in SQLite and serves them at GET /usage and GET /history.
+// Package history serves live Claude and optional Pi Codex quota and records
+// five-hour and weekly samples in SQLite.
 package history
 
 import (
@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -30,13 +32,14 @@ type Accounts interface {
 type Service struct {
 	key      string
 	accounts Accounts
+	codex    func(context.Context) (account, []reading, error)
 	store    *store
 	now      func() time.Time
 	cancel   context.CancelFunc
 	done     chan struct{}
 }
 
-// account is one Claude OAuth auth with the identity used in the history.
+// Only Claude accounts carry a proxy auth. Codex uses the history identity alone.
 type account struct {
 	auth  *coreauth.Auth
 	uuid  string
@@ -75,8 +78,13 @@ func Start(ctx context.Context, cfg config.HistoryConfig, accounts Accounts) (*S
 		cancel:   cancel,
 		done:     make(chan struct{}),
 	}
+	if pi := os.Getenv("CLIPROXY_HISTORY_PI"); pi != "" {
+		s.codex = func(ctx context.Context) (account, []reading, error) {
+			return fetchCodex(ctx, pi, http.DefaultTransport)
+		}
+	}
 	go s.run(pollCtx, interval)
-	log.Infof("history: polling Claude usage every %s", interval)
+	log.Infof("history: polling account usage every %s", interval)
 	return s, nil
 }
 
@@ -89,6 +97,11 @@ func (s *Service) Close() error {
 
 func (s *Service) run(ctx context.Context, interval time.Duration) {
 	defer close(s.done)
+	if s.codex != nil {
+		var wg sync.WaitGroup
+		wg.Go(func() { s.pollCodex(ctx, interval) })
+		defer wg.Wait()
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -101,7 +114,7 @@ func (s *Service) run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// poll fetches every account once and stores what it got. A failed fetch stores nothing.
+// poll fetches every Claude account once. A failed fetch stores nothing.
 func (s *Service) poll(ctx context.Context) {
 	for _, acc := range s.claudeAccounts() {
 		if ctx.Err() != nil {
@@ -112,7 +125,7 @@ func (s *Service) poll(ctx context.Context) {
 			continue
 		}
 		if errInsert := s.store.insert(ctx, s.now(), acc, readings); errInsert != nil {
-			log.Warnf("history: store usage for %s: %v", acc.email, errInsert)
+			log.Warnf("history: store Claude usage: %v", errInsert)
 		}
 	}
 }

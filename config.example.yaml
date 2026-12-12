@@ -1213,10 +1213,16 @@ observability:
     enable: false
     addr: "127.0.0.1:8316"
 
-# Claude usage history. Off by default. When enabled, the proxy polls the 5h and weekly usage of
+# Account usage history. Off by default. When enabled, the proxy polls the 5h and weekly usage of
 # every enabled Claude OAuth account at start and then every interval, stores the samples in SQLite
 # (kept forever), and serves GET /usage (live) and GET /history (stored samples) at the root path.
-# Both routes need "Authorization: Bearer <key>"; the client api-keys do not open them.
+# Optional Codex quota: set CLIPROXY_HISTORY_PI in the service environment to the absolute path
+# of the Pi executable. Run as the Pi user with Node on PATH (the scratch image lacks both).
+# Pi must support `auth print-bearer-token --provider openai-codex`. Pi owns the login and refresh.
+# History uses the access token for one quota read only. It never adds an account to model routing.
+# GET /usage/codex returns live Codex quota separately, or [] when the variable is unset. GET /history
+# includes both providers. Only Codex account IDs have a `codex:` prefix.
+# All routes need "Authorization: Bearer <key>"; the client api-keys do not open them.
 # This block is read at start only: restart the proxy after changing it.
 # history:
 #   enabled: true
