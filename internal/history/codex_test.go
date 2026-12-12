@@ -86,6 +86,7 @@ func TestCodexFailuresAndPartialLimits(t *testing.T) {
 		{pi, 302, "private"},
 		{pi, 401, "private"},
 		{pi, 200, "private"},
+		{pi, 200, `{"rate_limit":{"primary_window":{"limit_window_seconds":18000,"used_percent":101}}}`},
 		{pi, 200, `{"account_id":"private","rate_limit":{"primary_window":{"limit_window_seconds":18000,"used_percent":12}}}`},
 		{pi, 200, `{"rate_limit":{"primary_window":{"limit_window_seconds":18000},"secondary_window":{"limit_window_seconds":86400,"used_percent":10}}}`},
 	} {
@@ -125,30 +126,39 @@ func TestStalledCodexDoesNotBlockClaude(t *testing.T) {
 		s.done = make(chan struct{})
 		s.now = time.Now
 		calls := 0
+		release := make(chan struct{})
 		s.codex = func(ctx context.Context) (account, []reading, error) {
 			calls++
-			switch calls {
-			case 1:
-				<-ctx.Done()
-				return account{}, nil, ctx.Err()
-			case 2:
-				return account{}, nil, errors.New("no identity")
-			default:
-				return account{uuid: "codex:a", email: "a@example.com"}, []reading{{window: "5h", utilization: 8}}, nil
+			if calls == 1 {
+				select {
+				case <-ctx.Done():
+					t.Error("sampling tick canceled an active read")
+					return account{}, nil, ctx.Err()
+				case <-release:
+					return account{uuid: "codex:a", email: "a@example.com"}, []reading{{window: "5h", utilization: 8}}, nil
+				}
 			}
+			return account{}, nil, errors.New("no identity")
 		}
 		go s.run(ctx, defaultInterval)
 		synctest.Wait()
 		if rec := serve(t, s, "/usage", "Bearer "+testKey); !strings.Contains(rec.Body.String(), `"utilization":56`) {
 			t.Fatal("Claude live data unavailable")
 		}
-		// Advance the fake clock through two scheduled ticks.
-		<-time.After(2 * defaultInterval)
+		// The first Codex request outlives a tick. Claude still records both windows.
+		<-time.After(defaultInterval)
+		synctest.Wait()
+		if samples, err := s.store.all(t.Context()); err != nil || calls != 1 || len(samples) != 4 {
+			t.Errorf("while stalled: %d samples, %d Codex attempts, %v", len(samples), calls, err)
+		}
+		close(release)
+		synctest.Wait()
+		<-time.After(defaultInterval)
 		synctest.Wait()
 		cancel()
 		<-s.done
 		samples, err := s.store.all(t.Context())
-		if err != nil || calls != 3 || len(samples) != 7 {
+		if err != nil || calls != 2 || len(samples) != 7 {
 			t.Fatalf("got %d samples, %d Codex attempts, %v", len(samples), calls, err)
 		}
 		var codex int
