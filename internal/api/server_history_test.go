@@ -24,7 +24,7 @@ func serveHistoryTest(server *Server, path, authorization string) int {
 
 func TestHistoryRoutesAbsentWithoutHistory(t *testing.T) {
 	server := newTestServer(t)
-	for _, path := range []string{"/usage", "/history"} {
+	for _, path := range []string{"/usage", "/usage/codex", "/history"} {
 		if code := serveHistoryTest(server, path, "Bearer test-key"); code != http.StatusNotFound {
 			t.Fatalf("%s without history: status %d, want 404", path, code)
 		}
@@ -32,6 +32,7 @@ func TestHistoryRoutesAbsentWithoutHistory(t *testing.T) {
 }
 
 func TestHistoryKeyAndClientKeysAreSeparate(t *testing.T) {
+	t.Setenv("CLIPROXY_HISTORY_PI", "")
 	server := newTestServer(t)
 	cfg := proxyconfig.HistoryConfig{Enabled: true, DBPath: filepath.Join(t.TempDir(), "history.db"), Key: "history-key"}
 	hist, errStart := history.Start(context.Background(), cfg, auth.NewManager(nil, nil, nil))
@@ -45,7 +46,7 @@ func TestHistoryKeyAndClientKeysAreSeparate(t *testing.T) {
 	})
 	server.AttachRoutes(hist.Register)
 
-	for _, path := range []string{"/usage", "/history"} {
+	for _, path := range []string{"/usage", "/usage/codex", "/history"} {
 		if code := serveHistoryTest(server, path, "Bearer test-key"); code != http.StatusUnauthorized {
 			t.Fatalf("%s with the client key: status %d, want 401", path, code)
 		}

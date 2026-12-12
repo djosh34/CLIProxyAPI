@@ -38,9 +38,10 @@ type historyResponse struct {
 	Samples [][4]any `json:"samples"`
 }
 
-// Register adds GET /usage and GET /history, both behind the history key.
+// Register protects all live and historical reads with the history key.
 func (s *Service) Register(engine *gin.Engine) {
 	engine.GET("/usage", s.requireKey, s.handleUsage)
+	engine.GET("/usage/codex", s.requireKey, s.handleCodex)
 	engine.GET("/history", s.requireKey, s.handleHistory)
 }
 
@@ -54,7 +55,33 @@ func (s *Service) requireKey(c *gin.Context) {
 	c.Next()
 }
 
-// handleUsage fetches every account live, in parallel, with no cache.
+// Keep the two live requests independent so a stalled Codex read cannot
+// hold the response for Claude. An empty list means Pi tracking is off.
+func (s *Service) handleCodex(c *gin.Context) {
+	if s.codex == nil {
+		c.JSON(http.StatusOK, []any{})
+		return
+	}
+	acc, readings, errFetch := s.codex(c.Request.Context())
+	c.JSON(http.StatusOK, s.liveEntries(acc, readings, errFetch))
+}
+
+func (s *Service) liveEntries(acc account, readings []reading, errFetch error) []any {
+	if errFetch != nil {
+		return []any{usageError{Account: acc.uuid, Email: acc.email, Error: errFetch.Error()}}
+	}
+	out := make([]any, 0, len(readings))
+	fetchedAt := s.now().UTC()
+	for _, r := range readings {
+		out = append(out, usageWindow{
+			Account: acc.uuid, Email: acc.email, Window: r.window,
+			Utilization: r.utilization, ResetsAt: r.resetsAt, FetchedAt: fetchedAt,
+		})
+	}
+	return out
+}
+
+// handleUsage fetches every Claude account live, in parallel, with no cache.
 func (s *Service) handleUsage(c *gin.Context) {
 	accounts := s.claudeAccounts()
 	results := make([][]any, len(accounts))
@@ -62,21 +89,7 @@ func (s *Service) handleUsage(c *gin.Context) {
 	for i, acc := range accounts {
 		wg.Go(func() {
 			readings, errFetch := s.fetch(c.Request.Context(), acc)
-			if errFetch != nil {
-				results[i] = []any{usageError{Account: acc.uuid, Email: acc.email, Error: errFetch.Error()}}
-				return
-			}
-			fetchedAt := s.now().UTC()
-			for _, r := range readings {
-				results[i] = append(results[i], usageWindow{
-					Account:     acc.uuid,
-					Email:       acc.email,
-					Window:      r.window,
-					Utilization: r.utilization,
-					ResetsAt:    r.resetsAt,
-					FetchedAt:   fetchedAt,
-				})
-			}
+			results[i] = s.liveEntries(acc, readings, errFetch)
 		})
 	}
 	wg.Wait()
